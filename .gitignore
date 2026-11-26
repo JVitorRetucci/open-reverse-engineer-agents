@@ -1,0 +1,27 @@
+# Node.js dependencies
+node_modules/
+
+# Environment variables
+.env
+
+# npm debug logs
+npm-debug.log*
+
+# Build artifacts
+build/
+dist/
+
+# Test and Debug artifacts
+coverage/
+debug/
+data/
+
+# macOS specific
+.DS_Store
+
+# Windows specific
+Thumbs.db
+
+# Local management
+_todo/
+_past_responses/
