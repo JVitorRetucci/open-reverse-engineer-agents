@@ -20,7 +20,7 @@ services:
 
   frontend:
     build:
-      context: ../reverse-engineer-agents-frontend
+      context: ../open-reverse-engineer-agents-frontend
       dockerfile: Dockerfile
     ports:
       - "3000:3000"
@@ -30,7 +30,7 @@ services:
       CHAT_REQUEST_TIMEOUT_MS: ${CHAT_REQUEST_TIMEOUT_MS:-600000}
       HOST_PROJECTS_MOUNT_PATH: /workspace/projects
     volumes:
-      - ../reverse-engineer-agents-frontend:/app
+      - ../open-reverse-engineer-agents-frontend:/app
       - /app/node_modules
       - /app/.next
       - ${HOST_PROJECTS_PATH:-..}:/workspace/projects:ro
