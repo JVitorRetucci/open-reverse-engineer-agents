@@ -1,22 +1,22 @@
 {
   "default_llm_service": "open_router",
-  "default_llm_model": "liquid/lfm-3-1.7b:free",
+  "default_llm_model": "mistralai/mistral-nemo",
   "runtime": {
     "cors_origin": [],
     "frontend_origin": "http://localhost:3000",
     "host_projects_path": "/workspace/projects",
     "host_projects_mount_source": "..",
     "debug_mode": true,
-    "debug_graph_path": "",
+    "debug_graph_path": "./debug/graphs",
     "max_agent_iterations": 50,
     "max_agent_tool_error_attempts": 5,
     "conversation_store_path": "data/conversations",
     "conversation_window": 20,
     "langsmith": {
       "tracing": true,
-      "endpoint": "",
+      "endpoint": "https://api.smith.langchain.com",
       "tracing_v2": true,
-      "project": ""
+      "project": "agent-1"
     },
     "mcp_servers": {
       "metrics_extractor_path": "./",

@@ -6,6 +6,8 @@ vi.mock('@agents/common/nodes/Node.js', () => ({ Node: class {} }));
 import { LLMCallerNode } from '../../src/agents/main/nodes/LLMCallerNode';
 import { AgentState } from '../../src/agents/common/states/AgentState';
 import { BaseMessage, HumanMessage, SystemMessage, AIMessage } from '@langchain/core/messages';
+import { LLMCreditLimitError } from '../../src/domain/agents/common/LLMCreditLimitError';
+import { LLMRecoveryRequiredError } from '../../src/agents/common/errors/LLMRecoveryRequiredError';
 
 describe('LLMCallerNode', () => {
   it('uses systemPromptVersion when present and windows history', async () => {
@@ -95,5 +97,40 @@ describe('LLMCallerNode', () => {
 
     expect((invokedWith[0][0] as SystemMessage).content)
       .toContain('CONVERSATION_PHASE:CONTINUATION');
+  });
+
+  it('does not call the LLM while a child recovery is pending', async () => {
+    const invoke = vi.fn();
+    const node = new LLMCallerNode({ invoke } as any, 5);
+    const state = {
+      messages: [new HumanMessage('pending recovery')],
+      pendingRecovery: {
+        retryToken: 'retry-token',
+        agentName: 'usecase-specialist-agent',
+        toolCallId: 'tool-call-1',
+        errorMessage: 'Credits exhausted.',
+        completedToolResults: [],
+      },
+    } as AgentState;
+
+    await expect(node.execute(state)).resolves.toBe(state);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('preserves the Main-agent state when the LLM credit limit is reached', async () => {
+    const state: AgentState = {
+      messages: [new HumanMessage('continue the request')],
+      iterationLevel: 1,
+    };
+    const invoke = vi.fn().mockRejectedValue(
+      new LLMCreditLimitError(new Error('Insufficient credits')),
+    );
+    const node = new LLMCallerNode({ invoke } as any, 5);
+
+    await expect(node.execute(state)).rejects.toMatchObject({
+      name: 'LLMRecoveryRequiredError',
+      state,
+      retryToken: expect.any(String),
+    } satisfies Partial<LLMRecoveryRequiredError>);
   });
 });

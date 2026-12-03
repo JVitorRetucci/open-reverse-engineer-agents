@@ -8,6 +8,7 @@ import { BaseMessage } from "@langchain/core/messages";
 import { Runnable } from "@langchain/core/runnables";
 import { DynamicStructuredTool } from "@langchain/core/tools";
 import { normalizeLLMResponse } from "./LLMResponseNormalizer.js";
+import { LLMCreditLimitError } from "@domain/agents/common/LLMCreditLimitError.js";
 
 export interface IOpenRouterLLMServiceParams
   extends ILLMServiceParams<DynamicStructuredTool> {}
@@ -63,12 +64,36 @@ export class OpenRouterLLMService extends LLMService<
 
       return normalizeLLMResponse(response);
     } catch (error) {
+      if (isOpenRouterCreditLimitError(error)) {
+        throw new LLMCreditLimitError(error);
+      }
+
       throw new CriticalError(
         error as Error,
         `Critical Error while calling OpenRouterLLMService`
       );
     }
   }
+}
+
+export function isOpenRouterCreditLimitError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+
+  const candidate = error as {
+    statusCode?: unknown;
+    metadata?: {
+      limit_source?: unknown;
+      scope?: unknown;
+    };
+  };
+  return (
+    candidate.statusCode === 402 ||
+    (candidate.statusCode === 403 &&
+      candidate.metadata?.limit_source === "openrouter_key_limit" &&
+      candidate.metadata.scope === "key_limit")
+  );
 }
 
 function isOpenRouterRateLimitError(error: unknown): boolean {

@@ -15,6 +15,7 @@ import { UseCaseSpecialistAgent } from "./agent.js";
 import { AgentsCallerNode } from "@agents/useCaseSpecialist/nodes/AgentsCallerNode.js";
 import { LLMCallerNode } from "@agents/useCaseSpecialist/nodes/LLMCallerNode.js";
 import { ToolsNode } from "@agents/useCaseSpecialist/nodes/ToolsNode.js";
+import { LLMRecoveryRequiredError } from "@agents/common/errors/LLMRecoveryRequiredError.js";
 
 export class UseCaseSpecialistAgentExecutor implements AgentExecutor {
   private agent?: CompiledStateGraph<
@@ -22,6 +23,7 @@ export class UseCaseSpecialistAgentExecutor implements AgentExecutor {
     AgentState,
     string | "__start__"
   > = undefined;
+  private pendingCreditRecoveries = new Map<string, AgentState>();
 
   constructor() {
     this.initializeAgent();
@@ -112,6 +114,66 @@ export class UseCaseSpecialistAgentExecutor implements AgentExecutor {
     if (!this.agent) await this.initializeAgent();
     if (!this.agent) return;
 
+    const metadata = requestContext.userMessage.metadata;
+    const recoveryAction = metadata?.creditRecoveryAction;
+    const recoveryToken = metadata?.recoveryToken;
+
+    if (
+      (recoveryAction === "retry" || recoveryAction === "cancel") &&
+      typeof recoveryToken === "string"
+    ) {
+      if (recoveryAction === "cancel") {
+        this.pendingCreditRecoveries.delete(recoveryToken);
+        this.publishStatus(
+          eventBus,
+          requestContext.contextId,
+          "The pending Use-Case Specialist request was cancelled.",
+          "llm_credit_limit_cancelled",
+        );
+        return;
+      }
+
+      const pendingState = this.pendingCreditRecoveries.get(recoveryToken);
+      if (!pendingState) {
+        this.publishStatus(
+          eventBus,
+          requestContext.contextId,
+          "This recovery request has expired. Please submit the original request again.",
+          "llm_recovery_expired",
+        );
+        return;
+      }
+
+      try {
+        const result = (await this.agent.invoke(pendingState, {
+          recursionLimit: 100,
+          runName: "Use Case Specialist Agent Retry",
+        })) as AgentState;
+        this.pendingCreditRecoveries.delete(recoveryToken);
+        this.publishResult(eventBus, requestContext.contextId, result);
+      } catch (error) {
+        if (error instanceof LLMRecoveryRequiredError) {
+          this.pendingCreditRecoveries.set(recoveryToken, error.state);
+          this.publishCreditLimitError(
+            eventBus,
+            requestContext.contextId,
+            recoveryToken,
+          );
+          return;
+        }
+
+        this.pendingCreditRecoveries.delete(recoveryToken);
+        console.error("Failed to retry the Use-Case Specialist request:", error);
+        this.publishStatus(
+          eventBus,
+          requestContext.contextId,
+          "Retrying the Use-Case Specialist request failed. Please submit the original request again.",
+          "llm_recovery_failed",
+        );
+      }
+      return;
+    }
+
     const mappedMessages = this.mapUserMessageToAgentMessages(requestContext);
 
     let result: AgentState;
@@ -119,7 +181,7 @@ export class UseCaseSpecialistAgentExecutor implements AgentExecutor {
       const initialIteration =
         requestContext.userMessage.role === "user"
           ? 0
-          : (requestContext.userMessage.metadata?.iterationLevel ?? 0) + 1;
+          : Number(requestContext.userMessage.metadata?.iterationLevel ?? 0) + 1;
 
       result = (await this.agent.invoke(
         {
@@ -129,38 +191,67 @@ export class UseCaseSpecialistAgentExecutor implements AgentExecutor {
         { recursionLimit: 100, runName: "Use Case Specialist Agent" },
       )) as AgentState;
     } catch (error) {
+      if (error instanceof LLMRecoveryRequiredError) {
+        this.pendingCreditRecoveries.set(error.retryToken, error.state);
+        this.publishCreditLimitError(
+          eventBus,
+          requestContext.contextId,
+          error.retryToken,
+        );
+        return;
+      }
+
       console.error(
         "Unhandled error while executing UseCaseSpecialistAgent graph:",
         error,
       );
 
-      const responseMessage: Message = {
-        kind: "message",
-        messageId: uuidv4(),
-        role: "agent",
-        parts: [
-          {
-            kind: "data",
-            data: {
-              content:
-                "The UseCaseSpecialistAgent encountered an internal error while processing the task. Check server logs for more details.",
-              type: "error",
-            },
-          },
-        ],
-        contextId: requestContext.contextId,
-      };
-
-      eventBus.publish(responseMessage);
-      eventBus.finished();
+      this.publishStatus(
+        eventBus,
+        requestContext.contextId,
+        "The UseCase Specialist encountered an internal error while processing the task. Check server logs for more details.",
+        "error",
+      );
       return;
     }
 
+    this.publishResult(eventBus, requestContext.contextId, result);
+  }
+
+  private publishResult(
+    eventBus: ExecutionEventBus,
+    contextId: string | undefined,
+    result: AgentState,
+  ): void {
     const lastMessage =
       result.messages[
         result.messages.length > 0 ? result.messages.length - 1 : 0
       ];
 
+    this.publishStatus(eventBus, contextId, lastMessage.content, lastMessage.type);
+  }
+
+  private publishCreditLimitError(
+    eventBus: ExecutionEventBus,
+    contextId: string | undefined,
+    recoveryToken: string,
+  ): void {
+    this.publishStatus(
+      eventBus,
+      contextId,
+      "The LLM API credit limit was reached in the Use-Case Specialist. Increase the limit, then choose Retry to continue.",
+      "llm_credit_limit",
+      { recoveryToken, agentName: "usecase-specialist-agent" },
+    );
+  }
+
+  private publishStatus(
+    eventBus: ExecutionEventBus,
+    contextId: string | undefined,
+    content: unknown,
+    type: string,
+    extraData: Record<string, unknown> = {},
+  ): void {
     const responseMessage: Message = {
       kind: "message",
       messageId: uuidv4(),
@@ -169,12 +260,13 @@ export class UseCaseSpecialistAgentExecutor implements AgentExecutor {
         {
           kind: "data",
           data: {
-            content: lastMessage.content,
-            type: lastMessage.type,
+            content,
+            type,
+            ...extraData,
           },
         },
       ],
-      contextId: requestContext.contextId,
+      contextId,
     };
 
     eventBus.publish(responseMessage);

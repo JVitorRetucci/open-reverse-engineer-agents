@@ -9,6 +9,8 @@ import {
   ToolMessage,
 } from "@langchain/core/messages";
 import { buildToolErrorLimitMessage } from "@agents/common/utils/toolErrorLimit.js";
+import { LLMRecoveryRequiredError } from "@agents/common/errors/LLMRecoveryRequiredError.js";
+import { LLMCreditLimitError } from "@domain/agents/common/LLMCreditLimitError.js";
 
 const PROMPT_TEMPLATE = [
 "You are the MainAgent, an orchestrator for a multi-agent, tool-using software engineering system.",
@@ -182,6 +184,10 @@ export class LLMCallerNode extends Node<AgentState> {
   public async execute(state: AgentState): Promise<AgentState> {
     console.log("ENTERING LLM NODE...\n");
 
+    if (state.pendingRecovery) {
+      return state;
+    }
+
     const currentIteration = state.iterationLevel ?? 0;
     if (currentIteration >= MAX_ITERATIONS) {
       console.warn(
@@ -235,7 +241,16 @@ export class LLMCallerNode extends Node<AgentState> {
 
     const history = (state.messages ?? []).slice(-this.windowSize);
 
-    const response = await this.llmService.invoke([systemMessage, ...history]);
+    let response: BaseMessage;
+    try {
+      response = await this.llmService.invoke([systemMessage, ...history]);
+    } catch (error) {
+      if (error instanceof LLMCreditLimitError) {
+        throw new LLMRecoveryRequiredError(state, error);
+      }
+
+      throw error;
+    }
 
     const toolErrorLimitMessage = buildToolErrorLimitMessage(state.messages);
 

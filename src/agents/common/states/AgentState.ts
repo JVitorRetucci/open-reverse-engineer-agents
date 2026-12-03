@@ -6,6 +6,18 @@ export const AgentStateSchema = z.object({
     .array(z.custom<BaseMessage>()),
   iterationLevel: z.number().optional(),
   errors: z.array(z.string()).optional(),
+  pendingRecovery: z.object({
+    retryToken: z.string(),
+    agentName: z.string(),
+    toolCallId: z.string(),
+    errorMessage: z.string(),
+    completedToolResults: z.array(
+      z.object({
+        toolCallId: z.string(),
+        content: z.string(),
+      }),
+    ),
+  }).optional(),
   // novos campos opcionais para persistência
   contextId: z.string().optional(),
   systemPromptVersion: z.string().optional(),

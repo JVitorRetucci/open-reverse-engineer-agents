@@ -80,11 +80,47 @@ export class AgentsCallerNode extends Node<AgentState> {
     });
   }
 
+  public async sendRecoveryAction(
+    agentName: string,
+    action: "retry" | "cancel",
+    recoveryToken: string,
+  ): Promise<ToolMessage> {
+    const agentClient = await this.getAgentClient(agentName);
+    if (!agentClient) {
+      throw new Error(`Could not connect to '${agentName}' agent.`);
+    }
+
+    const response = await agentClient.sendMessage({
+      message: {
+        messageId: uuidv4(),
+        role: "agent",
+        parts: [{ kind: "text", text: `Credit recovery action: ${action}` }],
+        kind: "message",
+        metadata: {
+          creditRecoveryAction: action,
+          recoveryToken,
+        },
+      },
+    });
+
+    if ("error" in response) {
+      throw new Error(response.error.message);
+    }
+
+    return this.convertA2AMessageToToolMessage(
+      response.result as Message,
+      `credit_recovery_${recoveryToken}`,
+    );
+  }
+
   public isAgentToolCall(toolName: string): boolean {
     return toolName in this.agents;
   }
 
-  public async execute(state: AgentState): Promise<AgentState> {
+  public async execute(
+    state: AgentState,
+    completedResults: Map<string, ToolMessage> = new Map(),
+  ): Promise<AgentState> {
     console.log("ENTERING AGENTS CALLER NODE");
     if (!state.messages.length) return state;
 
@@ -101,6 +137,13 @@ export class AgentsCallerNode extends Node<AgentState> {
         continue;
       }
 
+      const toolCallId = toolCall.id as string;
+      const completedResult = completedResults.get(toolCallId);
+      if (completedResult) {
+        toolResults.push(completedResult);
+        continue;
+      }
+
       const agentClient = await this.getAgentClient(toolCall.name);
       
       if (!agentClient) {
@@ -109,7 +152,7 @@ export class AgentsCallerNode extends Node<AgentState> {
         );
         toolResults.push(
           new ToolMessage({
-            tool_call_id: toolCall.id as string,
+            tool_call_id: toolCallId,
             content: JSON.stringify({
               error: `Could not connect to '${toolCall.name}' agent. Check if the agent is available and whether its URL is correct at the agent's card.`,
             }),
@@ -135,7 +178,7 @@ export class AgentsCallerNode extends Node<AgentState> {
           
           toolResults.push(
             new ToolMessage({
-              tool_call_id: toolCall.id as string,
+              tool_call_id: toolCallId,
               content: JSON.stringify({
                 error: response.error.message,
               }),
@@ -144,7 +187,7 @@ export class AgentsCallerNode extends Node<AgentState> {
         } else {
           const toolMessage = this.convertA2AMessageToToolMessage(
             response.result as Message,
-            toolCall.id as string
+            toolCallId
           );
           try {
             const toolMessageContent =
@@ -152,6 +195,33 @@ export class AgentsCallerNode extends Node<AgentState> {
                 ? toolMessage.content
                 : JSON.stringify(toolMessage.content);
             const parsed = JSON.parse(toolMessageContent);
+            if (
+              parsed &&
+              parsed.type === "llm_credit_limit" &&
+              typeof parsed.recoveryToken === "string"
+            ) {
+              const priorResults = [...iterationErrorResults, ...toolResults];
+              return {
+                ...state,
+                pendingRecovery: {
+                  retryToken: parsed.recoveryToken,
+                  agentName: toolCall.name,
+                  toolCallId,
+                  errorMessage:
+                    typeof parsed.content === "string"
+                      ? parsed.content
+                      : "The LLM API credit limit was reached.",
+                  completedToolResults: priorResults.map((result) => ({
+                    toolCallId: result.tool_call_id,
+                    content:
+                      typeof result.content === "string"
+                        ? result.content
+                        : JSON.stringify(result.content),
+                  })),
+                },
+              };
+            }
+
             if (parsed && parsed.type === "iteration_error") {
               iterationErrorResults.push(toolMessage);
             } else {

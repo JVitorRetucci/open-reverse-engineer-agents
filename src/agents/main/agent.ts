@@ -110,6 +110,10 @@ export class MainAgent extends BaseAgent<AgentState> {
   }
 
   protected pathRouter(state: AgentState): string {
+    if (state.pendingRecovery) {
+      return END;
+    }
+
     const currentIteration = state.iterationLevel ?? 0;
     if (currentIteration >= this.MAX_ITERATIONS) {
       console.warn(

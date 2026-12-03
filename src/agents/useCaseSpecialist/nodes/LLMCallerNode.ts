@@ -9,6 +9,8 @@ import {
 } from "@langchain/core/messages";
 import { buildToolErrorLimitMessage } from "@agents/common/utils/toolErrorLimit.js";
 import { getRuntimeConfig } from "@core/RuntimeConfig.js";
+import { LLMCreditLimitError } from "@domain/agents/common/LLMCreditLimitError.js";
+import { LLMRecoveryRequiredError } from "@agents/common/errors/LLMRecoveryRequiredError.js";
 
 const runtime = getRuntimeConfig();
 const PROMPT_TEMPLATE = [
@@ -186,7 +188,7 @@ export class LLMCallerNode extends Node<AgentState> {
         );
       }
 
-      const response = await this.llmService.invoke([
+      const response = await this.invokeWithRecovery(state, [
         new SystemMessage(PROMPT_TEMPLATE),
         ...state.messages,
       ]);
@@ -206,7 +208,7 @@ export class LLMCallerNode extends Node<AgentState> {
       ),
     ];
 
-    const response = await this.llmService.invoke(prompt);
+    const response = await this.invokeWithRecovery(state, prompt);
 
     return {
       ...state,
@@ -217,5 +219,20 @@ export class LLMCallerNode extends Node<AgentState> {
         response,
       ],
     };
+  }
+
+  private async invokeWithRecovery(
+    state: AgentState,
+    prompt: BaseMessage[],
+  ): Promise<BaseMessage> {
+    try {
+      return await this.llmService.invoke(prompt);
+    } catch (error) {
+      if (error instanceof LLMCreditLimitError) {
+        throw new LLMRecoveryRequiredError(state, error);
+      }
+
+      throw error;
+    }
   }
 }
